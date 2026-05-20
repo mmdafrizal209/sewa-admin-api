@@ -1,6 +1,14 @@
 import express from 'express';
 import cors from 'cors';
-import { initDB, getPool } from './db.js';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initDB, getSupabase } from './db.js';
+
+// Load environment variables relative to the script directory
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.join(__dirname, '.env') });
 
 const app = express();
 const PORT = 5000;
@@ -10,39 +18,45 @@ app.use(cors());
 // Parse JSON bodies
 app.use(express.json());
 
-// Initialize database before starting server
-try {
-  await initDB();
-} catch (error) {
-  console.error('Fatal: Failed to initialize database:', error);
-  process.exit(1);
-}
+// Initialize database
+initDB();
 
-// GET all vehicles or a single vehicle (matching the PHP structure)
+
+// GET all vehicles or a single vehicle
 app.get('/api/vehicles', async (req, res) => {
-  const pool = getPool();
+  const supabase = getSupabase();
   const { id } = req.query;
 
   try {
     if (id) {
-      const [rows] = await pool.query('SELECT * FROM vehicles WHERE id = ?', [id]);
-      if (rows.length === 0) {
-        return res.status(404).json({ message: 'Vehicle not found' });
+      const { data, error } = await supabase
+        .from('vehicles')
+        .select('*')
+        .eq('id', id)
+        .single();
+
+      if (error || !data) {
+        return res.status(404).json({ message: 'Vehicle not found.' });
       }
-      return res.json(rows[0]);
+      return res.json(data);
     } else {
-      const [rows] = await pool.query('SELECT * FROM vehicles ORDER BY id DESC');
-      return res.json(rows);
+      const { data, error } = await supabase
+        .from('vehicles')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (error) throw error;
+      return res.json(data || []);
     }
   } catch (error) {
     console.error('Error fetching vehicles:', error);
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 });
 
 // POST to add a new vehicle
 app.post('/api/vehicles', async (req, res) => {
-  const pool = getPool();
+  const supabase = getSupabase();
   const { img, name, type, kapasitas, bbm, harga, tersedia, badge } = req.body;
 
   if (!name || !img) {
@@ -50,27 +64,40 @@ app.post('/api/vehicles', async (req, res) => {
   }
 
   try {
-    const isTersedia = tersedia !== undefined ? tersedia : 1;
+    const isTersedia = tersedia !== undefined ? (tersedia == 1 || tersedia === true || tersedia === '1') : true;
     const vehicleBadge = badge || null;
 
-    const [result] = await pool.query(
-      'INSERT INTO vehicles (img, name, type, kapasitas, bbm, harga, tersedia, badge) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [img, name, type, kapasitas, bbm, harga, isTersedia, vehicleBadge]
-    );
+    const { data, error } = await supabase
+      .from('vehicles')
+      .insert([
+        {
+          img,
+          name,
+          type,
+          kapasitas,
+          bbm,
+          harga,
+          tersedia: isTersedia,
+          badge: vehicleBadge
+        }
+      ])
+      .select();
+
+    if (error) throw error;
 
     return res.status(201).json({
       message: 'Vehicle added successfully.',
-      id: result.insertId
+      id: data[0].id
     });
   } catch (error) {
     console.error('Error adding vehicle:', error);
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 });
 
 // PUT to update an existing vehicle
 app.put('/api/vehicles', async (req, res) => {
-  const pool = getPool();
+  const supabase = getSupabase();
   const { id, img, name, type, kapasitas, bbm, harga, tersedia, badge } = req.body;
 
   if (!id) {
@@ -78,28 +105,38 @@ app.put('/api/vehicles', async (req, res) => {
   }
 
   try {
-    const isTersedia = tersedia !== undefined ? tersedia : 1;
+    const isTersedia = tersedia !== undefined ? (tersedia == 1 || tersedia === true || tersedia === '1') : true;
     const vehicleBadge = badge || null;
 
-    const [result] = await pool.query(
-      'UPDATE vehicles SET img = ?, name = ?, type = ?, kapasitas = ?, bbm = ?, harga = ?, tersedia = ?, badge = ? WHERE id = ?',
-      [img, name, type, kapasitas, bbm, harga, isTersedia, vehicleBadge, id]
-    );
+    const { data, error } = await supabase
+      .from('vehicles')
+      .update({
+        img,
+        name,
+        type,
+        kapasitas,
+        bbm,
+        harga,
+        tersedia: isTersedia,
+        badge: vehicleBadge
+      })
+      .eq('id', id)
+      .select();
 
-    if (result.affectedRows === 0) {
+    if (error || !data || data.length === 0) {
       return res.status(404).json({ message: 'Vehicle not found.' });
     }
 
     return res.json({ message: 'Vehicle updated successfully.' });
   } catch (error) {
     console.error('Error updating vehicle:', error);
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 });
 
 // DELETE to delete a vehicle
 app.delete('/api/vehicles', async (req, res) => {
-  const pool = getPool();
+  const supabase = getSupabase();
   const id = req.query.id || req.body.id;
 
   if (!id) {
@@ -107,19 +144,29 @@ app.delete('/api/vehicles', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM vehicles WHERE id = ?', [id]);
+    const { data, error } = await supabase
+      .from('vehicles')
+      .delete()
+      .eq('id', id)
+      .select();
 
-    if (result.affectedRows === 0) {
+    if (error || !data || data.length === 0) {
       return res.status(404).json({ message: 'Vehicle not found.' });
     }
 
     return res.json({ message: 'Vehicle deleted successfully.' });
   } catch (error) {
     console.error('Error deleting vehicle:', error);
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Express API Server is running on port ${PORT}`);
-});
+if (process.env.NODE_ENV !== 'production') {
+  app.listen(PORT, () => {
+    console.log(process.env.SUPABASE_URL)
+
+    console.log(`Express Supabase API Server is running on port ${PORT}`);
+  });
+}
+
+export default app;
